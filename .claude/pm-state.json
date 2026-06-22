@@ -1,0 +1,15 @@
+{
+  "queue": [],
+  "workers": {},
+  "config": {
+    "freshness_window_hours": 3,
+    "stale_worker_timeout_minutes": 15,
+    "max_concurrent_workers": 4
+  },
+  "metadata": {
+    "pm_agent_id": "pm",
+    "swarm_id": "swarm-1782128377306-ps5x3f",
+    "initialized_at": "2026-06-22T11:42:32Z",
+    "schema_version": "1.0.0"
+  }
+}

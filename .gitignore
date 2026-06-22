@@ -1,0 +1,35 @@
+# Secrets — never commit real credentials
+.claude/secrets/
+
+# PM state — local working copy
+# (The pm-state branch on remote is the source of truth for shared state;
+# this file on disk is the PM's local cache, regenerated on boot.)
+.claude/pm-state.json.local
+
+# Editor / OS junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Build output
+*.rbxl
+*.rbxlx
+*.rbxm
+
+# Rojo
+*.rbxl.lock
+
+# Lune cache
+.lune/
+
+# Node (if any tooling uses it)
+node_modules/
+package-lock.json
+
+# Python (if any tooling uses it)
+__pycache__/
+*.pyc
+.venv/

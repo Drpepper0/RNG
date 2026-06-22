@@ -1,0 +1,175 @@
+# Ruflo Swarm Configuration
+# ==========================
+# This file declares the runtime shape of the agent swarm. The PM (queen)
+# owns the task queue; specialist workers are spawned on demand.
+#
+# Loaded by: swarm_init MCP tool (ruflo)
+# Spec reference: docs/pm-spec.md §9
+
+# --------------------------------------------------------------------------
+# Topology
+# --------------------------------------------------------------------------
+# Hierarchical: PM is queen, workers are specialists. No peer-to-peer
+# between workers. All dispatch flows PM → worker.
+topology: hierarchical
+
+# Max agents is the hard ceiling (PM + 2 coders + 1 reviewer + 1 tester = 5).
+# Set conservatively so a runaway spawn loop can't blow past resource limits.
+max_agents: 5
+
+# Strategy: "specialized" because each worker has a fixed role
+# (coder / reviewer / tester) rather than a generic all-purpose agent.
+strategy: specialized
+
+# --------------------------------------------------------------------------
+# Queen (Project Manager)
+# --------------------------------------------------------------------------
+queen:
+  id: pm
+  type: coordinator
+  cognitive_pattern: systems
+  enable_memory: true
+  restart_policy: always
+
+  # Capabilities are the named functions the PM exposes. Workers and
+  # external skills (e.g. pm-submit) interact with the PM only through
+  # these capabilities — never through lower-level memory operations.
+  capabilities:
+    - task_dispatch       # §6 of pm-spec: pull → match → assign → notify
+    - worker_lifecycle    # §7 of pm-spec: register / heartbeat / offline
+    - failure_logging     # writes to failure-log namespace per contract
+
+  # Persistent state lives in this file. The PM holds an in-memory copy
+  # and flushes after every transition. Committed to the pm-state branch
+  # (see docs/pm-spec.md §11 Q4).
+  state_file: .claude/pm-state.json
+
+  # Reads Telegram creds from this file on boot. File is gitignored.
+  # Format: TELEGRAM_BOT_TOKEN=<token>\nTELEGRAM_CHAT_ID=<id>
+  telegram_env: .claude/secrets/telegram.env
+
+# --------------------------------------------------------------------------
+# Workers (specialists, spawned on demand)
+# --------------------------------------------------------------------------
+workers:
+  - id: coder
+    role: coder
+    type: specialist
+    spawn_on_demand: true
+    max_concurrent: 2
+    cognitive_pattern: convergent   # focused, single-task-per-instance
+    capabilities:
+      - lua
+      - pure-logic
+      - testez
+      - selene-aware   # reads selene.toml to know pure-directory rules
+    inbox_channel: coder           # writes from PM land here
+
+  - id: reviewer
+    role: reviewer
+    type: specialist
+    spawn_on_demand: true
+    max_concurrent: 1
+    cognitive_pattern: critical     # looks for flaws, not implementations
+    capabilities:
+      - lua-review
+      - merge-conflict-resolution
+    inbox_channel: reviewer
+
+  - id: tester
+    role: tester
+    type: specialist
+    spawn_on_demand: true
+    max_concurrent: 1
+    cognitive_pattern: systems      # traces requirements → test cases
+    capabilities:
+      - testez
+      - lune
+      - coverage-analysis
+    inbox_channel: tester
+
+# --------------------------------------------------------------------------
+# Consensus
+# --------------------------------------------------------------------------
+# No voting — the PM has authority. This is a hierarchical swarm, not a
+# consensus mesh. If you find yourself wanting consensus here, the
+# architecture has regressed toward multi-PM (which is a race condition).
+consensus: none
+
+# --------------------------------------------------------------------------
+# Memory namespaces
+# --------------------------------------------------------------------------
+# Three namespaces, each with a strict ownership rule. The PM is the only
+# writer to pm-state and failure-log; workers only read from failure-log
+# (and never write to it).
+memory:
+  - namespace: pm-state
+    owner: pm
+    schema: queue+registry
+    description: Live task queue and worker registry. Sole writer: PM.
+    persistence:
+      file: .claude/pm-state.json
+      branch: pm-state
+      commit_on_write: true
+      max_history: 1000
+
+  - namespace: pm-inboxes
+    owner: pm            # PM owns the namespace; per-channel readers are workers
+    schema: per-worker-inbox
+    description: One channel per worker for task assignments. PM writes to channels; workers read their own channel only.
+    channels:
+      - coder
+      - reviewer
+      - tester
+      - pm             # the PM also has an inbox — for incoming submit_task and stall signals from skills/workers
+
+  - namespace: failure-log
+    owner: pm
+    schema: failure-log-contract   # see docs/failure-log-contract.md
+    description: Historical failures and lessons learned. Sole writer: PM. Workers read before claiming tasks.
+    persistence:
+      file: .claude/failure-log.jsonl
+      append_only: true
+      reject_invalid: true   # write-hook enforces the strict JSON contract
+      retention_days: 90
+
+# --------------------------------------------------------------------------
+# Dispatch rules
+# --------------------------------------------------------------------------
+# Match task_type → worker role. This is how the PM picks which inbox
+# to write to when dispatching a task.
+dispatch_rules:
+  bug: coder
+  feature: coder
+  refactor: coder
+  test: tester
+  docs: reviewer   # docs reviewer owns documentation tasks
+
+# --------------------------------------------------------------------------
+# Operational rules (mirrored from pm-spec)
+# --------------------------------------------------------------------------
+operational:
+  freshness_window_hours: 3       # auto-close PRs older than this
+  stale_worker_timeout_minutes: 15  # mark worker offline after this
+  task_retry_limit: 2              # abandon task after this many failures
+  revalidation_triggers:
+    - main_moved                   # main has new commits since last rebase
+    - human_requested              # human commented "revalidate" on PR
+    - pre_review_handshake         # final check before transitioning to review
+
+# --------------------------------------------------------------------------
+# Escalation
+# --------------------------------------------------------------------------
+# These are the conditions under which the PM fires a Telegram alert.
+# Mirrors docs/pm-spec.md §11 Q1.
+escalation:
+  channel: telegram
+  triggers:
+    - condition: task_abandoned
+      severity: high
+    - condition: worker_silent
+      severity: medium
+    - condition: pm_state_flush_failed
+      severity: critical
+    - condition: human_decision_required
+      severity: medium
